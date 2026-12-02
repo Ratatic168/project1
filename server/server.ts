@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { initSchema } from './db.ts';
 import { generateWarehouse, isSeeded, resetWarehouse } from './seed.ts';
 import * as svc from './service.ts';
+import * as placement from './placement.ts';
+import * as barcode from './barcode.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webDist = resolve(here, '..', 'web', 'dist');
@@ -144,6 +146,41 @@ app.post('/api/orders/:id/ready', orderAction('ready'));
 app.post('/api/orders/:id/issue', orderAction('issue'));
 app.post('/api/orders/:id/cancel', orderAction('cancel'));
 
+// Ручное размещение позиции в конкретную ячейку (например, на верхнюю полку).
+app.post('/api/orders/:id/items/:itemId/place', async (req) => {
+  const { id, itemId } = req.params as { id: string; itemId: string };
+  const body = req.body as { locationId?: number; locationCode?: string } | null;
+  try {
+    let locationId = body?.locationId;
+    if (!locationId && body?.locationCode) {
+      const loc = svc.getLocationByCode(body.locationCode);
+      if (!loc) return { error: 'Ячейка не найдена' };
+      locationId = loc.id;
+    }
+    if (!locationId) return { error: 'Укажите locationId или locationCode' };
+    return svc.storeItemToLocation(Number(id), Number(itemId), locationId);
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+});
+
+// --------------------------------------------------------------------------
+// Подключаемые стратегии размещения
+// --------------------------------------------------------------------------
+
+app.get('/api/placement/strategies', async () => {
+  return { active: placement.getActiveStrategyName(), strategies: placement.listStrategies() };
+});
+app.post('/api/placement/strategy', async (req) => {
+  const body = req.body as { name?: string } | null;
+  try {
+    if (!body?.name) return { error: 'Укажите name стратегии' };
+    return { active: placement.setActiveStrategy(body.name) };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+});
+
 // --------------------------------------------------------------------------
 // Статистика, журнал, поиск
 // --------------------------------------------------------------------------
@@ -157,6 +194,15 @@ app.get('/api/search', async (req) => {
   const q = req.query as { q?: string };
   if (!q.q) return [];
   return svc.searchByBarcode(q.q.trim());
+});
+
+// --------------------------------------------------------------------------
+// Штрихкоды: генерация изображения (Code 128) и проверка
+// --------------------------------------------------------------------------
+
+app.get('/api/barcode/:code.svg', async (req, reply) => {
+  const code = (req.params as { code: string }).code;
+  reply.type('image/svg+xml').send(barcode.generateSvg(code));
 });
 
 // --------------------------------------------------------------------------

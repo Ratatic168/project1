@@ -186,7 +186,7 @@ function placeItem(itemId: number, productId: number, qty: number, orderId: numb
               COALESCE((SELECT SUM(s.qty) FROM stock s WHERE s.location_id = l.id), 0) AS used
        FROM locations l
        WHERE l.status != 'blocked'
-       ORDER BY l.level, l.position, l.rack_id`,
+       ORDER BY l.position, l.rack_id, l.level`,
     )
     .all() as Array<{ id: number; code: string; capacity: number; used: number }>;
 

@@ -116,12 +116,60 @@ async function main() {
     body: JSON.stringify({ sku: `TEST-${Date.now()}`, name: 'Тестовый товар', price: 100 }),
   })).data as any;
   chk('создание товара', np?.id != null && np?.name === 'Тестовый товар');
+  chk('автогенерация штрихкода', typeof np?.barcode === 'string' && np.barcode.length === 13, np?.barcode);
 
   const nc = (await req('/customers', {
     method: 'POST',
     body: JSON.stringify({ name: 'Тестовый клиент', phone: '+7 000 000-00-00' }),
   })).data as any;
   chk('создание клиента', nc?.id != null && nc?.name === 'Тестовый клиент');
+
+  // --- 6. Стратегии размещения (подключаемый алгоритм) ---
+  const strategies = (await req('/placement/strategies')).data as any;
+  chk('стратегии: есть first_fit и optimal', strategies?.strategies?.length === 2);
+  const setStrat = (await req('/placement/strategy', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'first_fit' }),
+  })).data as any;
+  chk('стратегия: переключение на first_fit', setStrat?.active === 'first_fit');
+  const setBack = (await req('/placement/strategy', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'optimal' }),
+  })).data as any;
+  chk('стратегия: переключение обратно на optimal', setBack?.active === 'optimal');
+
+  // --- 7. Штрихкод-изображение (SVG) ---
+  const barcode = await req('/barcode/OZ-1001.svg');
+  chk('штрихкод: SVG сгенерирован', barcode.status === 200 && String(barcode.data).includes('<svg'));
+
+  // --- 8. Ручное размещение на верхнюю полку ---
+  const layout2 = (await req('/layout')).data as any;
+  const emptyUpper = layout2.cells.find((c: any) => c.level >= 3 && c.used === 0);
+  if (!emptyUpper) {
+    chk('ручное размещение: найдена свободная верхняя ячейка', false);
+  } else {
+    // Берём заказ в статусе accepted, у которого есть неразмещённые позиции.
+    const accepted = orders.find((o) => o.status === 'accepted');
+    if (accepted) {
+      const od = (await req(`/orders/${accepted.id}`)).data as any;
+      const awaiting = (od.items ?? []).find((i: any) => i.locationId == null);
+      if (!awaiting) {
+        chk('ручное размещение: есть неразмещённая позиция', false);
+      } else {
+        const placed = (await req(`/orders/${accepted.id}/items/${awaiting.id}/place`, {
+          method: 'POST',
+          body: JSON.stringify({ locationId: emptyUpper.id }),
+        })).data as any;
+        chk(
+          'ручное размещение: на верхнюю полку',
+          placed?.item?.locationId === emptyUpper.id,
+          `ячейка ${emptyUpper.code}`,
+        );
+        const cellAfter = (await req(`/cells/${emptyUpper.id}`)).data as any;
+        chk('верхняя ячейка стала занятой', cellAfter?.used > 0, `used=${cellAfter?.used}`);
+      }
+    }
+  }
 
   console.log('\n========================================');
   console.log(`ИТОГО: PASS=${pass}  FAIL=${fail}`);

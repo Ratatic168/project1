@@ -1,23 +1,26 @@
-﻿# Системные файлы С
+# Зависимости
+node_modules/
+web/node_modules/
+
+# База данных и временные файлы SQLite
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Артефакты сборки фронтенда
+web/dist/
+web/*.tsbuildinfo
+
+# Вспомогательные/временные каталоги
+_probe/
+
+# Системные и редакторские файлы
 Thumbs.db
 desktop.ini
 .DS_Store
-
-# оги и временные файлы
 *.log
 *.tmp
 *.bak
-
-# омпилированные файлы и артефакты сборки (C++)
-*.o
-*.obj
-*.exe
-*.dll
-*.lib
-Debug/
-Release/
-x64/
-x86/
-*.pdb
-*.ilk
-*.exp
+.vscode/
+.idea/

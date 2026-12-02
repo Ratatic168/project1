@@ -109,6 +109,11 @@ CREATE TABLE IF NOT EXISTS events (
   payload   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 export function initSchema(): void {

@@ -19,6 +19,8 @@ export default function Orders() {
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [strategies, setStrategies] = useState<Array<{ name: string; label: string; description: string }>>([]);
+  const [activeStrategy, setActiveStrategy] = useState('');
 
   useEffect(() => {
     setLoading(true);
@@ -27,6 +29,26 @@ export default function Orders() {
       .then(setOrders)
       .finally(() => setLoading(false));
   }, [status, search]);
+
+  useEffect(() => {
+    api
+      .placementStrategies()
+      .then((r) => {
+        setStrategies(r.strategies);
+        setActiveStrategy(r.active);
+      })
+      .catch(() => {});
+  }, []);
+
+  const changeStrategy = async (name: string) => {
+    setActiveStrategy(name);
+    try {
+      const r = await api.setPlacementStrategy(name);
+      setActiveStrategy(r.active);
+    } catch {
+      /* откат не критичен */
+    }
+  };
 
   return (
     <div>
@@ -41,6 +63,23 @@ export default function Orders() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="muted" style={{ fontSize: 12 }}>
+            Алгоритм размещения:
+          </span>
+          <select
+            className="select"
+            style={{ width: 'auto' }}
+            value={activeStrategy}
+            onChange={(e) => changeStrategy(e.target.value)}
+          >
+            {strategies.map((s) => (
+              <option key={s.name} value={s.name}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       <div className="tabs">

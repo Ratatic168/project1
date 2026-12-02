@@ -27,6 +27,8 @@ export default function OrderDetail() {
   const [order, setOrder] = useState<Order | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [cellInputs, setCellInputs] = useState<Record<number, string>>({});
+  const [placing, setPlacing] = useState<number | null>(null);
 
   const load = useCallback(() => {
     if (!id) return;
@@ -49,6 +51,27 @@ export default function OrderDetail() {
       setError((e as Error).message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Ручное размещение позиции в конкретную ячейку (например, на верхнюю полку).
+  const placeToCell = async (itemId: number) => {
+    if (!order) return;
+    const code = (cellInputs[itemId] ?? '').trim();
+    if (!code) {
+      setError('Введите код ячейки, например A-04-05');
+      return;
+    }
+    setPlacing(itemId);
+    setError('');
+    try {
+      await api.placeItem(order.id, itemId, code);
+      setCellInputs((p) => ({ ...p, [itemId]: '' }));
+      load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPlacing(null);
     }
   };
 
@@ -152,7 +175,22 @@ export default function OrderDetail() {
                       <b>{it.locationCode}</b>
                     </Link>
                   ) : (
-                    <span className="muted">не размещён</span>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 220 }}>
+                      <input
+                        className="input"
+                        style={{ maxWidth: 130, padding: '4px 8px' }}
+                        placeholder="Код ячейки"
+                        value={cellInputs[it.id] ?? ''}
+                        onChange={(e) => setCellInputs((p) => ({ ...p, [it.id]: e.target.value }))}
+                      />
+                      <button
+                        className="btn sm primary"
+                        disabled={placing === it.id}
+                        onClick={() => placeToCell(it.id)}
+                      >
+                        {placing === it.id ? '…' : 'Разместить'}
+                      </button>
+                    </div>
                   )}
                 </td>
                 <td>

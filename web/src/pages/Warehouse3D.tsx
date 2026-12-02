@@ -6,23 +6,33 @@ import { api } from '../api';
 import { fillColor } from '../format';
 import type { CellView, Layout } from '../types';
 
+interface SceneRefs {
+  boxesByCell: Map<number, THREE.Mesh[]>;
+  zones: THREE.Object3D[];
+  camera: THREE.PerspectiveCamera;
+  controls: OrbitControls;
+  layout: Layout;
+}
+
 /**
  * 3D-модель помещения со стеллажами на Three.js.
- * Коробки на полках отражают реальное содержимое ячеек (qty из stock).
  *
- * Параметр URL ?order=ID подсвечивает ячейки конкретного заказа и подводит
- * камеру к соответствующему стеллажу — чтобы кладовщик сразу увидел место.
+ * Сцена строится один раз при загрузке планировки и далее не пересоздаётся:
+ * подсветка заказа/поиска и выбор ячейки меняют только цвета коробок,
+ * поэтому камера и позиция обзора не сбрасываются.
  */
 export default function Warehouse3D() {
   const mountRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<SceneRefs | null>(null);
   const [layout, setLayout] = useState<Layout | null>(null);
   const [selected, setSelected] = useState<CellView | null>(null);
   const [hovered, setHovered] = useState<CellView | null>(null);
   const [searchParams] = useSearchParams();
   const [highlight, setHighlight] = useState<Set<number>>(new Set());
   const [highlightLabel, setHighlightLabel] = useState('');
+  const [search, setSearch] = useState('');
+  const [searching, setSearching] = useState(false);
 
-  // Загружаем данные планировки.
   useEffect(() => {
     api
       .layout()
@@ -30,24 +40,7 @@ export default function Warehouse3D() {
       .catch(() => setLayout(null));
   }, []);
 
-  // Подсветка заказа по параметру ?order=ID.
-  useEffect(() => {
-    const orderId = searchParams.get('order');
-    if (!orderId) return;
-    api
-      .order(Number(orderId))
-      .then((order) => {
-        const ids = new Set<number>();
-        for (const it of order.items ?? []) if (it.locationId != null) ids.add(it.locationId);
-        setHighlight(ids);
-        setHighlightLabel(`Заказ ${order.number}`);
-        const first = layout?.cells.find((c) => ids.has(c.id));
-        if (first) setSelected(first);
-      })
-      .catch(() => setHighlight(new Set()));
-  }, [searchParams, layout]);
-
-  // Строим сцену при получении данных; при изменении подсветки обновляем цвета.
+  // --- Построение сцены (один раз). ---
   useEffect(() => {
     if (!layout || !mountRef.current) return;
     const mount = mountRef.current;
@@ -56,9 +49,9 @@ export default function Warehouse3D() {
     scene.background = new THREE.Color('#0b1120');
 
     const camera = new THREE.PerspectiveCamera(50, mount.clientWidth / mount.clientHeight, 0.1, 200);
-    camera.position.set(14, 12, 15);
+    camera.position.set(16, 13, 17);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(mount.clientWidth, mount.clientHeight);
     mount.appendChild(renderer.domElement);
@@ -66,21 +59,19 @@ export default function Warehouse3D() {
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(layout.room.width / 2, 1, layout.room.depth / 2);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI / 2.05;
+    controls.minDistance = 3;
+    controls.maxDistance = 40;
 
-    // Освещение.
-    scene.add(new THREE.HemisphereLight('#dbeafe', '#1e293b', 1.1));
-    const dirLight = new THREE.DirectionalLight('#ffffff', 1.6);
+    scene.add(new THREE.HemisphereLight('#dbeafe', '#1e293b', 1.2));
+    const dirLight = new THREE.DirectionalLight('#ffffff', 1.8);
     dirLight.position.set(10, 18, 8);
     scene.add(dirLight);
-    const fillLight = new THREE.DirectionalLight('#94a3b8', 0.5);
+    const fillLight = new THREE.DirectionalLight('#94a3b8', 0.6);
     fillLight.position.set(-8, 6, -6);
     scene.add(fillLight);
 
-    const clickable: THREE.Object3D[] = [];
-    const boxesByCell = new Map<number, THREE.Mesh[]>();
-
-    // Пол помещения.
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(layout.room.width, layout.room.depth),
       new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.9 }),
@@ -93,7 +84,6 @@ export default function Warehouse3D() {
     grid.position.set(layout.room.width / 2, 0.01, layout.room.depth / 2);
     scene.add(grid);
 
-    // Прозрачные стены.
     const wallMat = new THREE.MeshStandardMaterial({
       color: '#1e293b',
       roughness: 0.8,
@@ -113,7 +103,6 @@ export default function Warehouse3D() {
     makeWall(RD, 0, RD / 2, Math.PI / 2);
     makeWall(RD, RW, RD / 2, Math.PI / 2);
 
-    // Индекс ячеек.
     const cellIndex = new Map<string, CellView>();
     for (const cell of layout.cells) {
       cellIndex.set(`${cell.rackId}-${cell.level}-${cell.position}`, cell);
@@ -121,6 +110,9 @@ export default function Warehouse3D() {
 
     const postMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.6, metalness: 0.3 });
     const shelfMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.7 });
+
+    const boxesByCell = new Map<number, THREE.Mesh[]>();
+    const zones: THREE.Object3D[] = [];
 
     for (const rack of layout.racks) {
       const group = new THREE.Group();
@@ -152,17 +144,11 @@ export default function Warehouse3D() {
           if (cell && cell.used > 0) {
             const boxes = Math.min(cell.used, 3);
             const meshes: THREE.Mesh[] = [];
-            const isHl = highlight.has(cell.id);
             for (let b = 0; b < boxes; b++) {
               const size = 0.3;
               const box = new THREE.Mesh(
                 new THREE.BoxGeometry(size, size, size),
-                new THREE.MeshStandardMaterial({
-                  color: isHl ? '#f97316' : fillColor(cell.fill, cell.status),
-                  emissive: isHl ? '#f97316' : '#000000',
-                  emissiveIntensity: isHl ? 0.5 : 0,
-                  roughness: 0.5,
-                }),
+                new THREE.MeshStandardMaterial({ color: fillColor(cell.fill, cell.status), roughness: 0.5 }),
               );
               box.position.set(
                 rack.width / 2 + (b % 2 === 0 ? -0.2 : 0.2),
@@ -183,7 +169,7 @@ export default function Warehouse3D() {
             zone.position.set(rack.width / 2, y, zCenter);
             zone.userData = { cell };
             group.add(zone);
-            clickable.push(zone);
+            zones.push(zone);
           }
         }
       }
@@ -192,28 +178,14 @@ export default function Warehouse3D() {
       scene.add(group);
     }
 
-    // Если задан заказ — наводим камеру на его стеллаж.
-    if (highlight.size > 0) {
-      const firstCell = layout.cells.find((c) => highlight.has(c.id));
-      const rack = layout.racks.find((r) => r.id === firstCell?.rackId);
-      if (rack && firstCell) {
-        const cx = rack.x + rack.width / 2;
-        const cz = rack.y + rack.depth / 2;
-        controls.target.set(cx, 1.2, cz);
-        camera.position.set(cx + 5, 5.5, cz + 5.5);
-      }
-    }
-
-    // Наведение и выбор ячейки.
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
-
     const pick = (event: MouseEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(clickable, false);
+      const hits = raycaster.intersectObjects(zones, false);
       return hits.length > 0 ? (hits[0].object.userData.cell as CellView) : null;
     };
 
@@ -248,6 +220,8 @@ export default function Warehouse3D() {
     };
     window.addEventListener('resize', onResize);
 
+    sceneRef.current = { boxesByCell, zones, camera, controls, layout };
+
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
@@ -256,8 +230,94 @@ export default function Warehouse3D() {
       controls.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
+      sceneRef.current = null;
     };
-  }, [layout, highlight]);
+  }, [layout]);
+
+  // --- Обновление цветов при изменении подсветки/выбора (без пересоздания сцены). ---
+  useEffect(() => {
+    const refs = sceneRef.current;
+    if (!refs || !layout) return;
+    for (const [cellId, meshes] of refs.boxesByCell) {
+      const cell = layout.cells.find((c) => c.id === cellId);
+      if (!cell) continue;
+      const isHl = highlight.has(cellId);
+      const isSel = selected?.id === cellId;
+      for (const mesh of meshes) {
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        mat.color.set(isHl ? '#f97316' : isSel ? '#8b5cf6' : fillColor(cell.fill, cell.status));
+        mat.emissive.set(isHl ? '#f97316' : '#000000');
+        mat.emissiveIntensity = isHl ? 0.5 : 0;
+      }
+    }
+  }, [highlight, selected, layout]);
+
+  // --- Подсветка заказа по параметру ?order=ID. ---
+  useEffect(() => {
+    const orderId = searchParams.get('order');
+    if (!orderId || !layout) return;
+    api
+      .order(Number(orderId))
+      .then((order) => {
+        const ids = new Set<number>();
+        for (const it of order.items ?? []) if (it.locationId != null) ids.add(it.locationId);
+        setHighlight(ids);
+        setHighlightLabel(`Заказ ${order.number}`);
+        const first = layout.cells.find((c) => ids.has(c.id));
+        if (first) {
+          setSelected(first);
+          focusCell(first);
+        }
+      })
+      .catch(() => setHighlight(new Set()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, layout]);
+
+  const focusCell = (cell: CellView) => {
+    const refs = sceneRef.current;
+    if (!refs) return;
+    const rack = refs.layout.racks.find((r) => r.id === cell.rackId);
+    if (!rack) return;
+    const cx = rack.x + rack.width / 2;
+    const cz = rack.y + rack.depth / 2;
+    refs.controls.target.set(cx, 1.2, cz);
+    refs.camera.position.set(cx + 5, 5.5, cz + 5.5);
+    refs.controls.update();
+  };
+
+  const resetView = () => {
+    const refs = sceneRef.current;
+    if (!refs) return;
+    refs.controls.target.set(refs.layout.room.width / 2, 1, refs.layout.room.depth / 2);
+    refs.camera.position.set(16, 13, 17);
+    refs.controls.update();
+  };
+
+  const runSearch = async () => {
+    if (!search.trim()) {
+      setHighlight(new Set());
+      setHighlightLabel('');
+      return;
+    }
+    setSearching(true);
+    try {
+      const res = await api.search(search.trim());
+      const ids = new Set<number>();
+      for (const r of res) for (const loc of r.locations) ids.add(loc.id);
+      setHighlight(ids);
+      setHighlightLabel(`Поиск «${search.trim()}» — ${ids.size} ячеек`);
+      const first = layout?.cells.find((c) => ids.has(c.id));
+      if (first) {
+        setSelected(first);
+        focusCell(first);
+      }
+    } catch {
+      setHighlight(new Set());
+      setHighlightLabel('Ничего не найдено');
+    } finally {
+      setSearching(false);
+    }
+  };
 
   const info = selected ?? hovered;
 
@@ -265,9 +325,38 @@ export default function Warehouse3D() {
     <div>
       <h1 className="page-title">Склад — 3D модель</h1>
       <p className="page-sub">
-        Интерактивная модель помещения со стеллажами. Вращайте мышью, приближайте колесом. Коробки на полках —
-        размещённые товары, оранжевым подсвечены ячейки выбранного заказа.
+        Интерактивная модель помещения со стеллажами. Вращайте мышью (левая кнопка), приближайте колесом. Коробки на
+        полках — размещённые товары, оранжевым подсвечены ячейки заказа или результата поиска.
       </p>
+
+      <div className="toolbar">
+        <input
+          className="input"
+          style={{ maxWidth: 280 }}
+          placeholder="Поиск: штрихкод, SKU, номер заказа…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && runSearch()}
+        />
+        <button className="btn primary" onClick={runSearch} disabled={searching}>
+          {searching ? 'Поиск…' : 'Найти'}
+        </button>
+        {highlight.size > 0 && (
+          <button
+            className="btn"
+            onClick={() => {
+              setHighlight(new Set());
+              setHighlightLabel('');
+              setSearch('');
+            }}
+          >
+            Сбросить
+          </button>
+        )}
+        <button className="btn" onClick={resetView} title="Вернуть обзор по умолчанию">
+          Сбросить вид
+        </button>
+      </div>
 
       {highlightLabel && (
         <div className="card" style={{ marginBottom: 8, padding: '8px 14px', borderColor: 'var(--accent)' }}>
@@ -276,32 +365,79 @@ export default function Warehouse3D() {
         </div>
       )}
 
-      <div className="view3d-wrap" ref={mountRef}>
-        {!layout && <div className="empty">Загрузка модели…</div>}
-        <div className="view3d-hint">ЛКМ — выбрать ячейку · колесо — масштаб · ЛКМ с зажатой — вращение</div>
-      </div>
+      <div className="warehouse-layout">
+        <div className="view3d-wrap" ref={mountRef}>
+          {!layout && <div className="empty">Загрузка модели…</div>}
+          <div className="view3d-hint">ЛКМ — выбрать ячейку · ЛКМ с зажатой — вращение · колесо — масштаб</div>
+        </div>
 
-      {info && (
-        <div className="card" style={{ marginTop: 12 }}>
-          <b style={{ color: 'var(--accent)' }}>{info.code}</b>
-          <span className="muted">
-            {' '}
-            · Стеллаж {info.rackCode} · Полка {info.level} · Занято {info.used}/{info.capacity}
-          </span>
-          {info.contents.length > 0 && (
-            <ul style={{ margin: '8px 0 0', paddingLeft: 20 }}>
-              {info.contents.map((c, i) => (
-                <li key={i}>
-                  {c.productName}{' '}
-                  <span className="muted">
-                    ({c.sku}) — {c.qty} шт.
-                  </span>
-                </li>
-              ))}
-            </ul>
+        <div className="side-panel">
+          {info ? (
+            <div>
+              <h3 style={{ marginTop: 0 }}>
+                Ячейка <span style={{ color: 'var(--accent)' }}>{info.code}</span>
+              </h3>
+              <p className="muted">
+                Стеллаж {info.rackCode} · Полка {info.level} · Позиция {info.position}
+              </p>
+              <p>
+                Заполнение:{' '}
+                <b>
+                  {info.used}/{info.capacity}
+                </b>{' '}
+                ({Math.round(info.fill * 100)}%)
+              </p>
+              <div style={{ height: 10, background: 'var(--panel-2)', borderRadius: 5, overflow: 'hidden', marginBottom: 14 }}>
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${info.fill * 100}%`,
+                    background: fillColor(info.fill, info.status),
+                  }}
+                />
+              </div>
+
+              <h4 style={{ marginBottom: 8 }}>Содержимое</h4>
+              {info.contents.length > 0 ? (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Товар</th>
+                      <th>Кол-во</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {info.contents.map((c, i) => (
+                      <tr key={i}>
+                        <td>
+                          <div>{c.productName}</div>
+                          <div className="muted" style={{ fontSize: 12 }}>
+                            {c.sku}
+                            {c.orderNumber ? ` · ${c.orderNumber}` : ''}
+                          </div>
+                        </td>
+                        <td>
+                          <b>{c.qty}</b>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p className="muted">Ячейка пуста.</p>
+              )}
+            </div>
+          ) : (
+            <div>
+              <h3 style={{ marginTop: 0 }}>Ячейка не выбрана</h3>
+              <p className="muted">
+                Кликните по ячейке на 3D-модели, чтобы увидеть её содержимое. Оранжевым подсвечены ячейки заказа или
+                результата поиска.
+              </p>
+            </div>
           )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

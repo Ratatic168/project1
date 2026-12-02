@@ -7,7 +7,17 @@ export default function Products() {
   const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ sku: '', name: '', barcode: '', category: '', price: '', weight: '' });
+  const [form, setForm] = useState({
+    sku: '',
+    name: '',
+    barcode: '',
+    category: '',
+    price: '',
+    weight: '',
+    width: '',
+    height: '',
+    depth: '',
+  });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -36,8 +46,11 @@ export default function Products() {
         category: form.category.trim(),
         price: Number(form.price) || 0,
         weight: Number(form.weight) || 0.5,
+        width: Number(form.width) || 0.2,
+        height: Number(form.height) || 0.15,
+        depth: Number(form.depth) || 0.2,
       });
-      setForm({ sku: '', name: '', barcode: '', category: '', price: '', weight: '' });
+      setForm({ sku: '', name: '', barcode: '', category: '', price: '', weight: '', width: '', height: '', depth: '' });
       setShowForm(false);
       load();
     } catch (err) {
@@ -70,7 +83,7 @@ export default function Products() {
               <input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </div>
             <div className="field">
-              <label>Штрихкод</label>
+              <label>Штрихкод (пусто = сгенерируется автоматически)</label>
               <input className="input" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
             </div>
             <div className="field">
@@ -84,6 +97,18 @@ export default function Products() {
             <div className="field">
               <label>Вес, кг</label>
               <input className="input" type="number" step="0.01" min="0" value={form.weight} onChange={(e) => setForm({ ...form, weight: e.target.value })} />
+            </div>
+            <div className="field">
+              <label>Ширина, м</label>
+              <input className="input" type="number" step="0.01" min="0" value={form.width} onChange={(e) => setForm({ ...form, width: e.target.value })} />
+            </div>
+            <div className="field">
+              <label>Высота, м</label>
+              <input className="input" type="number" step="0.01" min="0" value={form.height} onChange={(e) => setForm({ ...form, height: e.target.value })} />
+            </div>
+            <div className="field">
+              <label>Глубина, м</label>
+              <input className="input" type="number" step="0.01" min="0" value={form.depth} onChange={(e) => setForm({ ...form, depth: e.target.value })} />
             </div>
           </div>
           {error && <div style={{ color: 'var(--danger)', marginBottom: 8 }}>{error}</div>}
@@ -124,7 +149,20 @@ export default function Products() {
                 </td>
                 <td>{p.name}</td>
                 <td className="muted">{p.category}</td>
-                <td className="muted">{p.barcode}</td>
+                <td className="muted">
+                  {p.barcode ? (
+                    <div>
+                      <img
+                        src={api.barcodeUrl(p.barcode)}
+                        alt={`Штрихкод ${p.barcode}`}
+                        style={{ height: 60, background: '#fff', borderRadius: 4, padding: 4 }}
+                      />
+                      <div style={{ fontSize: 12, marginTop: 2 }}>{p.barcode}</div>
+                    </div>
+                  ) : (
+                    '—'
+                  )}
+                </td>
                 <td className="muted">
                   {p.width} × {p.height} × {p.depth}
                 </td>

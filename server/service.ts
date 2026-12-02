@@ -4,6 +4,7 @@
  * этих функций — так логику легко переиспользовать и покрыть тестами.
  */
 import { db, logEvent, nowIso, tx } from './db.ts';
+import { pickCell } from './placement.ts';
 import type {
   CellView,
   Customer,
@@ -114,6 +115,11 @@ export function getLocation(id: number): CellView | undefined {
   return getAllCells().find((c) => c.id === id);
 }
 
+export function getLocationByCode(code: string): CellView | undefined {
+  const cells = getAllCells();
+  return cells.find((c) => c.code.toLowerCase() === code.trim().toLowerCase());
+}
+
 // --------------------------------------------------------------------------
 // Товары
 // --------------------------------------------------------------------------
@@ -135,7 +141,7 @@ export function createProduct(input: Omit<Product, 'id'>): Product {
     .run(
       input.sku,
       input.name,
-      input.barcode ?? null,
+      input.barcode || null,
       input.category ?? null,
       input.width,
       input.height,
@@ -143,8 +149,16 @@ export function createProduct(input: Omit<Product, 'id'>): Product {
       input.weight,
       input.price,
     );
-  logEvent('product.created', 'product', Number(info.lastInsertRowid), `Товар создан: ${input.name}`);
-  return getProduct(Number(info.lastInsertRowid))!;
+  const id = Number(info.lastInsertRowid);
+
+  // Автогенерация штрихкода (EAN-13), если не задан: 200 + id, дополненный нулями.
+  if (!input.barcode) {
+    const barcode = `200${String(id).padStart(10, '0')}`;
+    db.prepare(`UPDATE products SET barcode = ? WHERE id = ?`).run(barcode, id);
+  }
+
+  logEvent('product.created', 'product', id, `Товар создан: ${input.name}`);
+  return getProduct(id)!;
 }
 
 // --------------------------------------------------------------------------
@@ -275,18 +289,11 @@ export function storeOrder(orderId: number): {
   tx(() => {
     for (const item of items) {
       if (item.status === 'stored') continue;
-      const loc = findLocationForItem(item);
-      if (!loc) throw new Error(`Нет свободной ячейки для ${item.sku}`);
-
-      db.prepare(`UPDATE order_items SET location_id = ?, status = 'stored' WHERE id = ?`).run(loc.id, item.id);
-      db.prepare(`INSERT INTO stock (product_id, location_id, qty, order_id, placed_at) VALUES (?, ?, ?, ?, ?)`).run(
-        item.productId,
-        loc.id,
-        item.qty,
-        orderId,
-        nowIso(),
-      );
-      db.prepare(`UPDATE locations SET status = 'occupied' WHERE id = ?`).run(loc.id);
+      const product = getProduct(item.productId);
+      if (!product) throw new Error(`Товар ${item.sku} не найден`);
+      const loc = pickCell(product, item.qty);
+      if (!loc) throw new Error(`Нет подходящей ячейки для ${item.sku}`);
+      placeItemToCell(item, loc.id, orderId);
       placements.push({ itemId: item.id, sku: item.sku, qty: item.qty, location: loc.code });
     }
     db.prepare(`UPDATE orders SET status = 'stored', updated_at = ? WHERE id = ?`).run(nowIso(), orderId);
@@ -296,23 +303,71 @@ export function storeOrder(orderId: number): {
   return { order: getOrder(orderId)!, placements };
 }
 
-/** Найти подходящую ячейку: с запасом по ёмкости, не заблокированную. */
-function findLocationForItem(item: OrderItem): { id: number; code: string } | undefined {
-  const rows = db
-    .prepare(
-      `SELECT l.id, l.code, l.capacity,
-              COALESCE((SELECT SUM(qty) FROM stock s WHERE s.location_id = l.id), 0) AS used
-       FROM locations l
-       WHERE l.status != 'blocked'
-       ORDER BY l.rack_id, l.level, l.position`,
-    )
-    .all() as Array<Record<string, unknown>>;
+/**
+ * Разместить одну позицию в конкретную ячейку (используется и автоматическим
+ * размещением, и ручным — чтобы можно было класть товар на любую полку,
+ * включая верхние).
+ */
+export function placeItemToCell(
+  item: OrderItem,
+  locationId: number,
+  orderId: number,
+): { itemId: number; sku: string; qty: number; location: string } {
+  const location = db.prepare(`SELECT id, code FROM locations WHERE id = ?`).get(locationId) as
+    | { id: number; code: string }
+    | undefined;
+  if (!location) throw new Error('Ячейка не найдена');
 
-  for (const r of rows) {
-    const free = Number(r.capacity) - Number(r.used);
-    if (free >= item.qty) return { id: Number(r.id), code: String(r.code) };
-  }
-  return undefined;
+  db.prepare(`UPDATE order_items SET location_id = ?, status = 'stored' WHERE id = ?`).run(locationId, item.id);
+  db.prepare(
+    `INSERT INTO stock (product_id, location_id, qty, order_id, placed_at) VALUES (?, ?, ?, ?, ?)`,
+  ).run(item.productId, locationId, item.qty, orderId, nowIso());
+  db.prepare(`UPDATE locations SET status = 'occupied' WHERE id = ?`).run(locationId);
+
+  return { itemId: item.id, sku: item.sku, qty: item.qty, location: location.code };
+}
+
+/**
+ * Ручное размещение позиции заказа в выбранную ячейку (например, на верхнюю полку).
+ * Не меняет статус заказа автоматически — клиент решает, когда заказ готов.
+ */
+export function storeItemToLocation(
+  orderId: number,
+  itemId: number,
+  locationId: number,
+): { order: Order; item: OrderItem; placement: { itemId: number; sku: string; qty: number; location: string } } {
+  const order = getOrder(orderId);
+  if (!order) throw new Error('Заказ не найден');
+  const item = getOrderItems(orderId).find((i) => i.id === itemId);
+  if (!item) throw new Error('Позиция не найдена');
+
+  tx(() => {
+    if (item.locationId) {
+      // Освобождаем прежнюю ячейку.
+      db.prepare(`DELETE FROM stock WHERE order_id = ? AND product_id = ? AND location_id = ?`).run(
+        orderId,
+        item.productId,
+        item.locationId,
+      );
+      const remaining = db
+        .prepare(`SELECT COUNT(*) AS c FROM stock WHERE location_id = ?`)
+        .get(item.locationId) as { c: number };
+      if (remaining.c === 0) db.prepare(`UPDATE locations SET status = 'free' WHERE id = ?`).run(item.locationId);
+    }
+    const placement = placeItemToCell({ ...item, locationId: null }, locationId, orderId);
+    logEvent('item.moved', 'order', orderId, `Позиция ${item.sku} размещена в ${placement.location}`);
+  });
+
+  return {
+    order: getOrder(orderId)!,
+    item: getOrderItems(orderId).find((i) => i.id === itemId)!,
+    placement: {
+      itemId,
+      sku: item.sku,
+      qty: item.qty,
+      location: db.prepare(`SELECT code FROM locations WHERE id = ?`).get(locationId)!.code as string,
+    },
+  };
 }
 
 /** Пометить заказ готовым к выдаче: `stored` → `ready`. */

@@ -47,6 +47,22 @@ export const api = {
   readyOrder: (id: number) => request<Order>(`/orders/${id}/ready`, { method: 'POST' }),
   issueOrder: (id: number) => request<Order>(`/orders/${id}/issue`, { method: 'POST' }),
   cancelOrder: (id: number) => request<Order>(`/orders/${id}/cancel`, { method: 'POST' }),
+  placeItem: (orderId: number, itemId: number, locationId: number | string) =>
+    request<unknown>(`/orders/${orderId}/items/${itemId}/place`, {
+      method: 'POST',
+      body: JSON.stringify(
+        typeof locationId === 'number' ? { locationId } : { locationCode: locationId },
+      ),
+    }),
+
+  placementStrategies: () =>
+    request<{ active: string; strategies: Array<{ name: string; label: string; description: string }> }>(
+      '/placement/strategies',
+    ),
+  setPlacementStrategy: (name: string) =>
+    request<{ active: string }>('/placement/strategy', { method: 'POST', body: JSON.stringify({ name }) }),
+
+  barcodeUrl: (code: string) => `${BASE}/barcode/${encodeURIComponent(code)}.svg`,
 
   dashboard: () => request<Dashboard>('/dashboard'),
   events: (limit = 200) => request<EventRow[]>(`/events?limit=${limit}`),
