@@ -1,0 +1,26 @@
+# Зависимости
+node_modules/
+web/node_modules/
+
+# База данных и временные файлы SQLite
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Артефакты сборки фронтенда
+web/dist/
+web/*.tsbuildinfo
+
+# Вспомогательные/временные каталоги
+_probe/
+
+# Системные и редакторские файлы
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log
+*.tmp
+*.bak
+.vscode/
+.idea/
